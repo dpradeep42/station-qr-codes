@@ -268,22 +268,28 @@ function savedView(){
     '<p class="sub">Station QR codes saved in this app on this device.</p>'+
     '<div class="saved-filter"><label for="saved-search">Search saved stations</label>'+
     '<input id="saved-search" type="search" placeholder="Name or station code" autocomplete="off"></div>'+
+    '<p class="muted saved-hint" id="saved-hint" hidden>Press and hold a QR to select it.</p>'+
     '<div class="saved-tools" id="saved-tools">'+
-    '<p class="muted saved-hint" id="saved-hint" hidden></p>'+
-    '<button class="btn ghost" id="saved-select" type="button" hidden>Select</button>'+
     '<span id="saved-selected" role="status" hidden></span>'+
+    '<button class="btn ghost keyboard-select" id="saved-start" type="button" hidden>Start selection</button>'+
+    '<button class="btn ghost" id="saved-select" type="button" hidden>Done</button>'+
+    '<button class="btn ghost" id="saved-select-all" type="button" hidden>Select all</button>'+
     '<button class="btn remove-download" id="saved-remove-selected" type="button" hidden>Remove selected</button>'+
     '<div class="saved-confirm" id="saved-confirm" hidden><p id="saved-confirm-text"></p>'+
     '<button class="btn ghost" id="saved-cancel" type="button">Cancel</button> '+
     '<button class="btn remove-download" id="saved-confirm-remove" type="button">Remove downloads</button>'+
     '</div></div><div id="saved-results"></div>';
-  var input=el('saved-search'),results=el('saved-results');
+  var input=el('saved-search'),results=el('saved-results'),matches=[];
   wireSavedLongPress(results);
   input.value=savedQuery;
   savedPaint=paint=function(){
     var words=normalize(savedQuery).split(/\s+/).filter(Boolean);
     var saved=ALL.filter(isCached);
-    var matches=saved.filter(function(t){return words.every(function(w){return t._k.indexOf(w)>-1})});
+    if(savedSelection&&!bulkRemoving){
+      savedSelection.forEach(function(t){if(!isCached(t))savedSelection.delete(t)});
+      if(!savedSelection.size){savedSelection=null;savedConfirm=false}
+    }
+    matches=saved.filter(function(t){return words.every(function(w){return t._k.indexOf(w)>-1})});
     matches.sort(function(a,b){return a.name.localeCompare(b.name)||a.code.localeCompare(b.code)});
     var status=!cacheChecked?'Checking saved QR codes…':!cacheReadable?'Could not check offline storage in this browser.':
       !saved.length?'No saved QR codes yet. Pin a station or save a state while you’re online.':
@@ -298,26 +304,56 @@ function savedView(){
       if(!isCached(t))return;
       if(savedSelection.has(t))savedSelection.delete(t);else savedSelection.add(t);
       savedConfirm=false;
+      if(!savedSelection.size){exitSelection(t);return}
       card.setAttribute('aria-pressed',String(savedSelection.has(t)));
       card.querySelector('.saved-check').textContent=savedSelection.has(t)?'✓':'';
-      syncSavedTools();
+      syncSavedTools(matches);
     });
-    syncSavedTools(saved.length);
+    syncSavedTools(matches);
   };
-  input.addEventListener('input',function(){savedQuery=input.value;savedNotice='';shown=PAGE;savedPaint()});
+  function focusCardOrSearch(t){
+    var index=view.indexOf(t);
+    var card=index<0?null:results.querySelector('.card[data-i="'+index+'"]');
+    (card||input).focus({preventScroll:true});
+  }
+  function exitSelection(t){
+    if(!savedSelection||bulkRemoving)return;
+    savedSelection=null;savedConfirm=false;savedPaint();
+    focusCardOrSearch(t);
+  }
+  input.addEventListener('input',function(){savedQuery=input.value;savedNotice='';savedConfirm=false;shown=PAGE;savedPaint()});
+  el('saved-start').onclick=function(){
+    if(savedSelection||!matches.length||dlBusy||bulkRemoving)return;
+    savedSelection=new Set([matches[0]]);savedNotice='';
+    savedPaint();focusCardOrSearch(matches[0]);
+  };
   el('saved-select').onclick=function(){
-    savedSelection=savedSelection?null:new Set();
-    savedConfirm=false;savedNotice='';
-    savedPaint();
+    exitSelection(matches.find(function(t){return savedSelection&&savedSelection.has(t)}));
   };
+  el('saved-select-all').onclick=function(){
+    if(!savedSelection||bulkRemoving||dlBusy||savedConfirm)return;
+    matches.forEach(function(t){if(isCached(t))savedSelection.add(t)});
+    savedPaint();
+    el('saved-remove-selected').focus({preventScroll:true});
+  };
+  function onEscape(e){
+    if(e.key!=='Escape'||!savedSelection||bulkRemoving||!M.hidden)return;
+    e.preventDefault();
+    if(savedConfirm){el('saved-cancel').click();return}
+    var card=e.target.closest('.card');
+    exitSelection(card?view[+card.dataset.i]:null);
+  }
+  input.onkeydown=onEscape;
+  results.onkeydown=onEscape;
+  el('saved-tools').onkeydown=onEscape;
   el('saved-remove-selected').onclick=function(){
     if(!savedSelection||!savedSelection.size||bulkRemoving||dlBusy)return;
-    savedConfirm=true;syncSavedTools();el('saved-cancel').focus();
+    savedConfirm=true;syncSavedTools(matches);el('saved-cancel').focus();
   };
   el('saved-cancel').onclick=function(){
-    savedConfirm=false;syncSavedTools();el('saved-remove-selected').focus();
+    savedConfirm=false;syncSavedTools(matches);el('saved-remove-selected').focus();
   };
-  el('saved-confirm-remove').onclick=removeSelectedDownloads;
+  el('saved-confirm-remove').onclick=function(){removeSelectedDownloads(matches)};
   savedPaint();
 }
 
@@ -370,22 +406,28 @@ window.addEventListener('pointermove',function(e){
 window.addEventListener('scroll',function(){if(savedPress&&!savedPress.fired)stopSavedPress()},{passive:true});
 window.addEventListener('blur',stopSavedPress);
 
-function syncSavedTools(total){
-  var select=el('saved-select');
-  if(!select)return;
-  var n=savedSelection?savedSelection.size:0;
+function syncSavedTools(matches){
+  var select=el('saved-select'), all=el('saved-select-all'), active=!!savedSelection;
+  var n=active?savedSelection.size:0, matchesSelected=0;
+  if(active)matches.forEach(function(t){if(savedSelection.has(t))matchesSelected++});
+  var outside=n-matchesSelected, filtered=!!normalize(savedQuery);
   var hint=el('saved-hint');
-  if(total!=null)select.hidden=hint.hidden=!total&&!savedSelection;
-  select.classList.toggle('keyboard-select',!savedSelection);
-  hint.hidden=select.hidden||!!savedSelection;
-  hint.textContent='Press and hold a QR to select it.';
-  select.textContent=savedSelection?'Done':'Select';
-  select.disabled=bulkRemoving||dlBusy;
+  hint.hidden=!matches.length;
+  hint.classList.toggle('is-selecting',active);
+  el('saved-tools').classList.toggle('is-selecting',active);
+  el('saved-results').classList.toggle('is-selecting',active);
+  el('saved-start').hidden=active||!matches.length;
+  el('saved-start').disabled=bulkRemoving||dlBusy;
+  select.hidden=!active;
+  select.disabled=bulkRemoving;
+  all.hidden=!active||!matches.length;
+  all.disabled=bulkRemoving||dlBusy||savedConfirm||matchesSelected===matches.length;
+  all.textContent=(filtered?'Select all results':'Select all')+' ('+matches.length.toLocaleString()+')';
   el('saved-search').disabled=bulkRemoving;
-  el('saved-selected').hidden=!savedSelection;
-  el('saved-selected').textContent=n.toLocaleString()+' selected';
+  el('saved-selected').hidden=!active;
+  el('saved-selected').textContent=n.toLocaleString()+' selected'+(outside?' ('+outside.toLocaleString()+' outside search)':'');
   var remove=el('saved-remove-selected'), confirm=el('saved-confirm-remove');
-  remove.hidden=!savedSelection;
+  remove.hidden=!active;
   remove.disabled=!n||bulkRemoving||dlBusy||savedConfirm;
   el('saved-confirm').hidden=!savedConfirm;
   el('saved-confirm-text').textContent='Remove '+n.toLocaleString()+' offline '+(n===1?'download':'downloads')+' from this device? Station pins will stay.';
@@ -394,11 +436,11 @@ function syncSavedTools(total){
   confirm.textContent=bulkRemoving?'Removing…':'Remove downloads';
 }
 
-async function removeSelectedDownloads(){
+async function removeSelectedDownloads(matches){
   var selection=savedSelection;
   if(!savedConfirm||!selection||!selection.size||bulkRemoving||dlBusy||removingQR)return;
   var targets=Array.from(selection),removedCount=0,failed=0;
-  bulkRemoving=true;syncSavedTools();
+  bulkRemoving=true;syncSavedTools(matches);
   try{
     for(var t of targets){
       try{await removeOfflineQR(t);selection.delete(t);removedCount++}
