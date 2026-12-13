@@ -49,6 +49,11 @@
     <h2 id="m-title"></h2>
     <p class="m-sub" id="m-sub"></p>
     <img id="m-img" alt="" width="360" height="360">
+    <div class="pin-actions">
+      <button type="button" class="btn ghost" id="m-pin" aria-pressed="false">Pin station</button>
+      <span id="m-offline" role="status"></span>
+      <button type="button" class="btn ghost" id="m-save" hidden>Save QR offline</button>
+    </div>
     <div class="m-actions">
       <a id="m-dl" class="btn" download>⬇ Download QR</a>
       <button id="m-prev" class="btn ghost" aria-label="Previous">‹</button>
@@ -59,7 +64,8 @@
 
 <div id="dl-bar" class="dl-bar" hidden>
   <div class="dl-row">
-    <div class="dl-meta" id="dl-meta">Saving offline…</div>
+    <div class="dl-meta" id="dl-meta" role="status">Saving offline…</div>
+    <button type="button" id="dl-retry" class="btn" hidden>Retry failed downloads</button>
     <button type="button" id="dl-cancel" class="btn ghost">Cancel</button>
   </div>
   <div class="progress" id="dl-progwrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="dl-prog"></div></div>

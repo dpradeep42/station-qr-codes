@@ -35,6 +35,18 @@ QR images are cached as you view them. To take a whole state — or all 8,289 co
 
 The app asks the browser for persistent storage when you start a download, so the saved codes are less likely to be evicted.
 
+## My stations and search
+
+Open a station and choose **Pin station** to add it to **My stations** on the home screen. Pinning also saves its QR on this device. The **Saved offline** badge appears once the image is in the cache. If saving fails, open the pin and use **Save QR offline** to retry. Unpinning removes the shortcut and leaves the cached image available.
+
+Search accepts common forms such as *Vizag*, *Visakhapatnam* and *Vijayawada Junction*. An exact station code ranks first. State downloads report how many codes in that state are actually available offline. Use **Retry failed downloads** or **Resume download** to fetch the missing images.
+
+## Checking the station directory
+
+Run `python3 tools/station_directory.py` to check the catalogue, or add `--list-unresolved` to print records needing review. The data builder runs the same reconciliation on refresh. To apply a reference update to an existing catalogue, use `python3 tools/station_directory.py --write`.
+
+The reference in `tools/station_states.csv` records station codes, names and states from the [Indian Railways passenger station list of 1 December 2022](https://indianrailways.gov.in/Railway_station_zone-category_wise_list.pdf) and [RailTel’s station Wi-Fi inventory, Annexure XV](https://www.railtel.in/download.php?f=MTc3NzUyNjMwNV9kb2MucGRm&fp=dXBsb2Fkcy90ZW5kZXJzL2RvY3VtZW50cw%3D%3D). A correction requires agreement on code and normalized name and a single matching state. Unmatched and conflicting records retain their source grouping for review. QR image URLs are independent of the displayed state so existing downloads survive directory corrections.
+
 ## Host on GitHub Pages
 
 1. Create a new GitHub repository (e.g. `station-qr`) and push the **contents of this folder** to the repo root:

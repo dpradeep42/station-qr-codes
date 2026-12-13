@@ -3,9 +3,15 @@
 var app=document.getElementById('app'),q=document.getElementById('q');
 var DATA=null,ALL=[],PAGE=60,shown=PAGE,view=[],cur=-1;
 var QR_CACHE='station-qr-images-v1';
-var cached=new Set(),cacheCount=0,dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
+var cached=new Set(),dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-function cap(s){return String(s||'').toLowerCase().replace(/\b\w/g,function(c){return c.toUpperCase()})}
+function el(id){return document.getElementById(id)}
+var PIN_KEY='station-qr-pins-v1';
+var pins=readPins(),byCode=new Map(),activeStation=null,savingPins=new Set(),pinError='';
+function normalize(value){
+  return value.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\b(?:junction|jct)\b/g,'jn');
+}
 
 function isStandalone(){
   return window.matchMedia('(display-mode: standalone)').matches
@@ -28,7 +34,7 @@ function isCached(t){return !!(t&&t.qr&&cached.has(t.qr))}
 function stateCachedCount(s){return s.stations.filter(isCached).length}
 
 function refreshCached(){
-  if(!('caches' in window)) return Promise.resolve();
+  if(!('caches' in window)) return Promise.resolve(false);
   return caches.open(QR_CACHE).then(function(cache){
     return cache.keys();
   }).then(function(keys){
@@ -37,9 +43,8 @@ function refreshCached(){
       var k=qrKey(req.url);
       if(k) cached.add(k);
     });
-    cacheCount=cached.size;
-    if(DATA) route({keepScroll:true});
-  }).catch(function(){});
+    return true;
+  }).catch(function(){return false});
 }
 
 function requestPersist(){
@@ -49,102 +54,116 @@ function requestPersist(){
   return Promise.resolve(false);
 }
 
-function setDlProgress(done,total,failed){
-  var bar=document.getElementById('dl-bar');
-  var meta=document.getElementById('dl-meta');
-  var prog=document.getElementById('dl-prog');
-  var wrap=document.getElementById('dl-progwrap');
-  if(!total){bar.hidden=true;return}
-  bar.hidden=false;
-  var pct=Math.round(done/total*100);
-  var msg='Saving offline… '+done.toLocaleString()+' of '+total.toLocaleString();
-  if(failed) msg+=' ('+failed+' failed)';
-  meta.textContent=msg;
-  prog.style.width=pct+'%';
-  wrap.setAttribute('aria-valuenow',String(pct));
+function setProgress(done,total){
+  var pct=total?Math.round(done/total*100):0;
+  el('dl-prog').style.width=pct+'%';
+  el('dl-progwrap').setAttribute('aria-valuenow',String(pct));
 }
 
-function downloadUrls(urls){
-  if(dlBusy) return Promise.resolve();
-  urls=urls.filter(function(u){return u&&!cached.has(u)});
-  if(!urls.length){return refreshCached()}
-  dlBusy=true;dlCancel=false;
-  setDlProgress(0,urls.length,0);
-  return requestPersist().then(function(){
-    return caches.open(QR_CACHE);
-  }).then(function(cache){
-    var done=0,failed=0,batch=10;
-    function next(i){
-      if(dlCancel) return Promise.resolve();
-      if(i>=urls.length) return Promise.resolve();
-      var slice=urls.slice(i,i+batch);
-      return Promise.all(slice.map(function(u){
-        return cache.match(u).then(function(hit){
-          if(hit) return;
-          return fetch(u).then(function(res){
-            if(res.ok) return cache.put(u,res);
-            failed++;
-          });
-        }).catch(function(){failed++}).then(function(){
-          done++;
-          setDlProgress(done,urls.length,failed);
-        });
-      })).then(function(){return next(i+batch)});
+async function saveQR(cache,url){
+  if(!await cache.match(url)){
+    var response=await fetch(url);
+    if(!response.ok) throw new Error('QR unavailable');
+    await cache.put(url,response);
+  }
+  cached.add(url);
+}
+
+// Keep the original selection for the summary. On retry, fetch only missing QRs.
+async function downloadUrls(urls,label){
+  if(dlBusy) return;
+  var selection=Array.from(new Set(urls.filter(Boolean)));
+  if(!selection.length) return;
+  dlBusy=true; dlCancel=false;
+  var done=0,failed=0,storageError=false;
+  el('dl-bar').hidden=false;
+  el('dl-retry').hidden=true;
+  el('dl-cancel').textContent='Cancel';
+  el('dl-progwrap').hidden=false;
+  setProgress(0,selection.length);
+  el('dl-meta').textContent='Preparing '+label+'…';
+  wireOfflineButtons();
+  try{
+    await requestPersist();
+    var cache=await caches.open(QR_CACHE);
+    for(var i=0;i<selection.length && !dlCancel;i+=10){
+      await Promise.all(selection.slice(i,i+10).map(async function(url){
+        try{await saveQR(cache,url)}catch(e){failed++}
+        done++;
+        setProgress(done,selection.length);
+        el('dl-meta').textContent=label+' · Checked '+done.toLocaleString()+' of '+selection.length.toLocaleString();
+      }));
     }
-    return next(0);
-  }).catch(function(){
-    document.getElementById('dl-meta').textContent='Could not finish saving. Check your connection and try again.';
-  }).then(function(){
-    dlBusy=false;
-    return refreshCached().then(function(){
-      var bar=document.getElementById('dl-bar');
-      var total=ALL.filter(function(t){return t.qr}).length;
-      var meta=document.getElementById('dl-meta');
-      if(dlCancel){
-        meta.textContent='Cancelled. '+cacheCount.toLocaleString()+' of '+total.toLocaleString()+' QR codes saved.';
-      }else{
-        meta.textContent='Saved. '+cacheCount.toLocaleString()+' of '+total.toLocaleString()+' QR codes available offline.';
-      }
-      setTimeout(function(){if(!dlBusy) bar.hidden=true},2800);
-    });
-  });
+  }catch(e){storageError=true}
+  var readable=await refreshCached();
+  dlBusy=false;
+  var saved=selection.filter(function(url){return cached.has(url)}).length;
+  var total=selection.length;
+  var message=label+' · '+saved.toLocaleString()+' of '+total.toLocaleString()+' saved offline.';
+  if(!readable || storageError) message=label+' · Could not verify offline storage on this device.';
+  else if(dlCancel && saved<total) message+=' Download cancelled.';
+  else if(failed && saved<total) message+=' Check your connection or available storage.';
+  el('dl-meta').textContent=message;
+  el('dl-progwrap').hidden=true;
+  el('dl-cancel').textContent='Close';
+  var retry=el('dl-retry');
+  retry.hidden=readable && !storageError && saved===total;
+  retry.textContent=dlCancel?'Resume download':'Retry failed downloads';
+  retry.onclick=function(){downloadUrls(selection,label)};
+  route({keepScroll:true});
+  updateModalActions();
 }
 
-document.getElementById('dl-cancel').addEventListener('click',function(){dlCancel=true});
+el('dl-cancel').addEventListener('click',function(){
+  if(dlBusy){dlCancel=true;return}
+  el('dl-bar').hidden=true;
+});
 
 function wireOfflineButtons(){
-  var all=document.getElementById('dl-all');
-  if(all) all.onclick=function(){
-    downloadUrls(ALL.map(function(t){return t.qr}));
-  };
-  var st=document.getElementById('dl-state');
-  if(st) st.onclick=function(){
-    var slug=st.getAttribute('data-slug');
-    var s=DATA.states.filter(function(x){return x.slug===slug})[0];
-    if(s) downloadUrls(s.stations.map(function(t){return t.qr}));
-  };
+  var all=el('dl-all');
+  if(all){
+    all.disabled=dlBusy;
+    all.onclick=function(){downloadUrls(ALL.map(function(t){return t.qr}),'All stations')};
+  }
+  var button=el('dl-state');
+  if(button){
+    button.disabled=dlBusy;
+    button.onclick=function(){
+      var state=DATA.states.find(function(s){return s.slug===button.dataset.slug});
+      if(state) downloadUrls(state.stations.map(function(t){return t.qr}),state.name);
+    };
+  }
 }
 
 function offlinePanelHTML(){
   var total=ALL.filter(function(t){return t.qr}).length;
-  var n=cacheCount;
-  var label=n>0?'Download remaining for offline':'Download all for offline';
-  var h='<div class="offline-panel" id="off-panel"><div><b>Use without internet</b>';
-  h+='<p class="muted" id="cache-stat">'+n.toLocaleString()+' of '+total.toLocaleString()+' QR codes saved on this device. Viewed codes are saved automatically; use the button to download the rest (about 11&nbsp;MB).</p></div>';
+  var n=ALL.filter(isCached).length;
+  var previous=el('off-panel');
+  var open=previous && previous.open?' open':'';
+  var h='<details class="offline-panel" id="off-panel"'+open+'><summary>Offline downloads <span>'+n.toLocaleString()+' saved</span></summary>';
+  h+='<div class="offline-body"><p class="muted" id="cache-stat">'+n.toLocaleString()+' of '+total.toLocaleString()+' QR codes saved on this device. The full collection is about 11&nbsp;MB.</p>';
   if(n>=total && total) h+='<span class="badge-off">Available offline</span>';
-  else h+='<button type="button" class="btn" id="dl-all">'+label+'</button>';
-  h+='</div>';
-  return h;
+  else h+='<button type="button" class="btn" id="dl-all">'+(n?'Download remaining QRs':'Download all for offline')+'</button>';
+  return h+'</div></details>';
 }
 
 fetch('data/stations.json').then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(d){
   DATA=d;
-  d.states.forEach(function(s){s.stations.forEach(function(t){t._s=s;t._k=(t.name+' '+t.code+' '+(t.city||'')+' '+(t.address||'')).toLowerCase();ALL.push(t)})});
+  d.states.forEach(function(s){
+    s.stations.forEach(function(t){
+      t._s=s;
+      t._name=normalize(t.name);
+      t._aliases=(t.aliases||[]).map(normalize);
+      t._k=normalize([t.name,t.code,t.city,t.address].concat(t._aliases).filter(Boolean).join(' '));
+      byCode.set(t.code,t);
+      ALL.push(t);
+    });
+  });
   route();
-  refreshCached();
+  refreshCached().then(function(){route({keepScroll:true});updateModalActions()});
 }).catch(function(e){app.innerHTML='<p class="center">Could not load <code>data/stations.json</code> ('+esc(e.message)+'). If you opened this file directly, serve it over HTTP (e.g. <code>python3 -m http.server</code>) or host on GitHub Pages.</p>'});
 
-window.addEventListener('hashchange',function(){route()});
+window.addEventListener('hashchange',function(){if(!M.hidden) closeModal();route()});
 q.addEventListener('input',function(){
   var v=q.value.trim();
   if(v)location.hash='#/search/'+encodeURIComponent(v); else if(/^#\/search\//.test(location.hash))location.hash='#/';
@@ -161,33 +180,38 @@ function route(opts){
 
 function home(){
   document.title='Station QR Collection – State-wise Railway Station QR Codes';
-  var total=ALL.length,withqr=ALL.filter(function(t){return t.qr}).length;
-  var h='<h1>Railway Station QR Codes</h1><p class="sub">Pick a state, or search any station by name or code above. Install the app to use it without internet.</p>';
-  h+='<div class="stats"><span class="pill"><b>'+total.toLocaleString()+'</b> stations</span><span class="pill"><b>'+DATA.states.length+'</b> states / UTs</span><span class="pill"><b>'+withqr.toLocaleString()+'</b> QR codes</span></div>';
-  h+=offlinePanelHTML();
-  h+='<div class="grid-states">'+DATA.states.map(function(s){
-    var n=stateCachedCount(s),all=s.stations.length,badge='';
+  var h='<h1>Railway Station QR Codes</h1><p class="sub">'+ALL.length.toLocaleString()+' stations across '+DATA.states.length+' states and union territories.</p>';
+  h+=renderPins()+offlinePanelHTML();
+  h+='<h2 class="section-title">Browse by state</h2><div class="grid-states">'+DATA.states.map(function(s){
+    var n=stateCachedCount(s),all=s.stations.filter(function(t){return t.qr}).length,badge='';
     if(n===all&&all) badge='<span class="badge-off">Available offline</span>';
     else if(n>0) badge='<span class="badge-off partial">'+n.toLocaleString()+' saved</span>';
-    return '<a class="scard" href="#/state/'+s.slug+'"><b>'+esc(s.name)+'</b><span>'+s.stations.length.toLocaleString()+' stations</span>'+badge+'</a>';
+    return '<a class="scard" href="#/state/'+s.slug+'"><b>'+esc(s.name)+'</b><span>'+s.stations.length.toLocaleString()+' station'+(s.stations.length===1?'':'s')+'</span>'+badge+'</a>';
   }).join('')+'</div>';
   app.innerHTML=h;
+  var list=app.querySelector('.pin-list');
+  if(list) list.onclick=function(event){
+    var button=event.target.closest('.pin-card');
+    if(!button) return;
+    view=pinnedStations();
+    openModal(view.indexOf(byCode.get(button.dataset.code)));
+  };
   wireOfflineButtons();
 }
 
-function cards(list){
-  view=list;
-  var h='<div class="grid">'+list.slice(0,shown).map(function(t,i){
-    return '<div class="card" data-i="'+i+'" tabindex="0" role="button" aria-label="'+esc(t.name)+' QR">'+
+function cards(list,showState){
+  view=list.slice(0,shown);
+  var h='<div class="grid">'+view.map(function(t,i){
+    return '<div class="card" data-i="'+i+'" tabindex="0" role="button" aria-label="'+esc(t.name)+' '+esc(t.code)+' QR">'+
       (t.qr?'<img loading="lazy" decoding="async" src="'+esc(t.qr)+'" alt="QR code for '+esc(t.name)+'" width="170" height="170">':'<div class="noqr">No QR</div>')+
       '<div class="nm">'+esc(t.name)+'</div><div><span class="code">'+esc(t.code)+'</span></div>'+
-      (t._s&&t._showState?'<div class="cd">'+esc(t._s.name)+'</div>':'')+'</div>'}).join('')+'</div>';
+      (showState?'<div class="cd">'+esc(t._s.name)+'</div>':'')+'<span class="badge-off" data-offline="'+esc(t.code)+'"'+(isCached(t)?'>Saved offline':' hidden>')+'</span></div>'}).join('')+'</div>';
   if(list.length>shown)h+='<button class="btn more" id="more">Show more ('+(list.length-shown)+' left)</button>';
   return h;
 }
-function bind(list){
+function bind(){
   var more=document.getElementById('more');
-  if(more)more.onclick=function(){shown+=PAGE;paint(list)};
+  if(more)more.onclick=function(){shown+=PAGE;paint()};
 }
 var paint=function(){};
 function wireGrid(){
@@ -205,7 +229,7 @@ function stateView(slug,zone){
   var list=zone?s.stations.filter(function(t){return t.zone===zone}):s.stations;
   paint=function(){
     var h='<p class="crumbs"><a href="#/">&larr; All states</a></p><h1>'+esc(s.name)+'</h1><p class="sub">'+list.length.toLocaleString()+' station'+(list.length===1?'':'s')+(zone?' in zone '+esc(zone):'')+'</p>';
-    var n=stateCachedCount(s),all=s.stations.length;
+    var n=stateCachedCount(s),all=s.stations.filter(function(t){return t.qr}).length;
     h+='<div class="state-actions">';
     if(n>=all&&all) h+='<span class="badge-off">Available offline</span>';
     else{
@@ -220,33 +244,125 @@ function stateView(slug,zone){
 }
 
 function searchView(t){
-  var k=t.toLowerCase(),words=k.split(/\s+/).filter(Boolean);
-  var res=ALL.filter(function(x){return words.every(function(w){return x._k.indexOf(w)>-1})});
+  var k=normalize(t),words=k.split(/\s+/).filter(Boolean);
+  var res=ALL.filter(function(x){return words.length && words.every(function(w){return x._k.indexOf(w)>-1})});
   res.sort(function(a,b){
-    function sc(x){var c=x.code.toLowerCase(),n=x.name.toLowerCase();return c===k?0:n===k?1:c.indexOf(k)===0?2:n.indexOf(k)===0?3:4}
+    function sc(x){var c=x.code.toLowerCase(),n=x._name;return c===t.trim().toLowerCase()?0:n===k||x._aliases.includes(k)?1:c.indexOf(k)===0?2:n.indexOf(k)===0?3:4}
     return sc(a)-sc(b)||a.name.localeCompare(b.name)});
-  res.forEach(function(x){x._showState=true});
   document.title='Search: '+t+' – Station QR Codes';
   paint=function(){
     var h='<p class="crumbs"><a href="#/">&larr; All states</a></p><h1>Search results</h1><p class="sub">'+res.length.toLocaleString()+' station'+(res.length===1?'':'s')+' matching “'+esc(t)+'”</p>';
-    h+=res.length?cards(res):'<p class="muted">No stations found.</p>';app.innerHTML=h;bind();wireGrid();
+    h+=res.length?cards(res,true):'<p class="muted">No stations found.</p>';app.innerHTML=h;bind();wireGrid();
   };
   paint();
 }
 
 /* modal */
 var M=document.getElementById('modal');
+function readPins(){
+  try{
+    var stored=JSON.parse(localStorage.getItem(PIN_KEY)||'[]');
+    return new Set(Array.isArray(stored)?stored.filter(function(code){return typeof code==='string'}):[]);
+  }catch(e){return new Set()}
+}
+
+function pinnedStations(){
+  return Array.from(pins).map(function(code){return byCode.get(code)}).filter(Boolean);
+}
+
+function renderPins(){
+  var stations=pinnedStations();
+  if(!stations.length) return '';
+  return '<section class="my-stations"><h2>My stations</h2><div class="pin-list">'+stations.map(function(t){
+    return '<button type="button" class="pin-card" data-code="'+esc(t.code)+'"><strong>'+esc(t.name)+'</strong><span>'+
+      esc(t.code)+'</span><span class="muted" data-offline="'+esc(t.code)+'">'+(isCached(t)?'Saved offline':'')+'</span></button>';
+  }).join('')+'</div></section>';
+}
+
+function updateBadges(){
+  app.querySelectorAll('[data-offline]').forEach(function(badge){
+    var saved=isCached(byCode.get(badge.dataset.offline));
+    badge.textContent=saved?'Saved offline':'';
+    badge.hidden=!saved;
+  });
+  updateModalActions();
+}
+
+function updateModalActions(){
+  if(!activeStation || M.hidden) return;
+  var t=activeStation, pinned=pins.has(t.code), saved=isCached(t);
+  el('m-pin').textContent=pinned?'Unpin station':'Pin station';
+  el('m-pin').setAttribute('aria-pressed',String(pinned));
+  el('m-offline').textContent=pinError || (saved?'Saved offline':savingPins.has(t.code)?'Saving QR…':pinned && t.qr?'QR not saved offline':'');
+  el('m-save').hidden=!pinned || !t.qr || saved || savingPins.has(t.code);
+}
+
+async function savePinned(t){
+  if(!t.qr || savingPins.has(t.code)) return;
+  savingPins.add(t.code);
+  updateModalActions();
+  try{
+    await requestPersist();
+    await saveQR(await caches.open(QR_CACHE),t.qr);
+    var image=el('m-img');
+    if(activeStation===t && image.complete && !image.naturalWidth) image.src=t.qr;
+  }catch(e){
+    if(activeStation===t) pinError='Could not save this QR offline. Try again.';
+  }finally{
+    savingPins.delete(t.code);
+    updateBadges();
+  }
+}
+
+el('m-pin').onclick=function(){
+  var t=activeStation;
+  if(!t) return;
+  var next=readPins(), adding=!next.has(t.code);
+  if(adding) next.add(t.code); else next.delete(t.code);
+  try{
+    localStorage.setItem(PIN_KEY,JSON.stringify(Array.from(next)));
+  }catch(e){
+    pinError='This browser could not save your pinned stations.';
+    updateModalActions();
+    return;
+  }
+  pins=next; pinError='';
+  updateModalActions();
+  if(adding) savePinned(t);
+  if(!location.hash || location.hash==='#/') home();
+};
+
+el('m-save').onclick=function(){
+  if(activeStation){pinError='';savePinned(activeStation)}
+};
+window.addEventListener('storage',function(event){
+  if(event.key!==PIN_KEY && event.key!==null) return;
+  pins=readPins();
+  if(DATA && (!location.hash || location.hash==='#/')) home();
+  updateModalActions();
+});
+
 function openModal(i){
-  var t=view[i];if(!t)return;cur=i;
+  var t=view[i];if(!t)return;cur=i;activeStation=t;pinError='';
   document.getElementById('m-title').textContent=t.name+' ('+t.code+')';
   document.getElementById('m-sub').textContent=[t._s&&t._s.name,t.zone&&('Zone '+t.zone),t.address].filter(Boolean).join(' · ');
   var img=document.getElementById('m-img'),dl=document.getElementById('m-dl');
   if(t.qr){img.hidden=false;img.src=t.qr;img.alt='QR code for '+t.name;dl.hidden=false;dl.href=t.qr;dl.setAttribute('download',t.code.toLowerCase()+'_station_qr.png')}
   else{img.hidden=true;dl.hidden=true}
+  var opening=M.hidden;
   M.hidden=false;document.body.style.overflow='hidden';
+  updateModalActions();
+  el('m-prev').disabled=i===0;
+  el('m-next').disabled=i>=view.length-1;
+  if(opening) el('m-close').focus();
 }
-function closeModal(){M.hidden=true;document.body.style.overflow=''}
-function step(d){var n=cur+d;if(n>=0&&n<Math.min(view.length,shown))openModal(n)}
+function closeModal(){
+  M.hidden=true;document.body.style.overflow='';
+  var button=activeStation && app.querySelector('.pin-card[data-code="'+CSS.escape(activeStation.code)+'"]');
+  (button || app.querySelector('.card[data-i="'+cur+'"]') || q).focus({preventScroll:true});
+  activeStation=null;pinError='';
+}
+function step(d){var n=cur+d;if(n>=0&&n<view.length)openModal(n)}
 document.getElementById('m-close').onclick=closeModal;
 M.addEventListener('click',function(e){if(e.target===M)closeModal()});
 document.getElementById('m-prev').onclick=function(){step(-1)};
@@ -310,6 +426,14 @@ document.addEventListener('keydown',function(e){if(M.hidden)return;if(e.key==='E
 
 (function setupSW(){
   if(!('serviceWorker' in navigator)) return;
+  var badgeFrame=0;
+  navigator.serviceWorker.addEventListener('message',function(event){
+    if(!event.data || event.data.type!=='QR_SAVED') return;
+    var key=qrKey(event.data.url);
+    if(!key) return;
+    cached.add(key);
+    if(!badgeFrame) badgeFrame=requestAnimationFrame(function(){badgeFrame=0;updateBadges()});
+  });
   var banner=document.getElementById('upd-banner');
   var reloadBtn=document.getElementById('upd-reload');
   function showUpdate(reg){
