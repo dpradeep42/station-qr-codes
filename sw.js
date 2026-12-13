@@ -1,7 +1,7 @@
 /* Station QR Codes service worker.
    Bump SHELL_CACHE when index/css/js/manifest/icons/data change.
    Bump QR_CACHE only when QR image files themselves change in a breaking way. */
-var SHELL_CACHE = 'station-qr-shell-v2';
+var SHELL_CACHE = 'station-qr-shell-v3';
 var QR_CACHE = 'station-qr-images-v1';
 var PRECACHE = [
   './',
@@ -53,12 +53,19 @@ function isQrRequest(url){
   }catch(e){ return false; }
 }
 
-async function cacheFirst(cacheName, request){
-  var cache = await caches.open(cacheName);
+async function qrResponse(request, clientId){
+  var cache;
+  try{ cache = await caches.open(QR_CACHE); }catch(e){ return fetch(request); }
   var hit = await cache.match(request);
   if(hit) return hit;
   var res = await fetch(request);
-  if(res.ok) cache.put(request, res.clone());
+  if(res.ok){
+    try{
+      await cache.put(request, res.clone());
+      var client = clientId && await self.clients.get(clientId);
+      if(client) client.postMessage({type:'QR_SAVED', url:request.url});
+    }catch(e){ /* The fetched QR still displays when storage is full. */ }
+  }
   return res;
 }
 
@@ -77,25 +84,13 @@ self.addEventListener('fetch', function(event){
   if(url.origin !== self.location.origin) return;
 
   if(isQrRequest(req.url)){
-    event.respondWith(cacheFirst(QR_CACHE, req));
+    event.respondWith(qrResponse(req, event.clientId));
     return;
   }
 
-  if(req.mode === 'navigate'){
-    event.respondWith((async function(){
-      try{
-        var fresh = await fetch(req);
-        if(fresh.ok){
-          var cache = await caches.open(SHELL_CACHE);
-          cache.put('./index.html', fresh.clone());
-        }
-        return fresh;
-      }catch(e){
-        var cached = await matchShell(req);
-        if(cached) return cached;
-        throw e;
-      }
-    })());
+  if(req.mode === 'navigate' && (url.pathname === new URL('./',self.location).pathname ||
+      url.pathname === new URL('./index.html',self.location).pathname)){
+    event.respondWith(matchShell(req).then(function(hit){return hit || fetch(req)}));
     return;
   }
 
@@ -106,17 +101,6 @@ self.addEventListener('fetch', function(event){
 
   event.respondWith((async function(){
     var cache = await caches.open(SHELL_CACHE);
-    var hit = await cache.match(req, {ignoreSearch: false});
-    if(hit){
-      fetch(req).then(function(res){ if(res && res.ok) cache.put(req, res); }).catch(function(){});
-      return hit;
-    }
-    try{
-      var res = await fetch(req);
-      if(res.ok) cache.put(req, res.clone());
-      return res;
-    }catch(e){
-      throw e;
-    }
+    return (await cache.match(req)) || fetch(req);
   })());
 });

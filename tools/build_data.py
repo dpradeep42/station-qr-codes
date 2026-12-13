@@ -2,7 +2,7 @@ import json,os,sys,subprocess
 import cv2
 from PIL import Image
 L=json.load(open('raw/lists_all.json'))
-home=open('/workspace/msq.html').read()
+from station_directory import reconcile
 det=cv2.QRCodeDetector()
 def decode(p):
     im=cv2.imread(p)
@@ -40,6 +40,7 @@ for sl in sorted(L,key=lambda k:L[k]['name']):
         sts.append(d)
     out['states'].append({'slug':sl,'name':L[sl]['name'],'count':len(sts),'stations':sts})
     tot+=len(sts)
+reconcile(out)
 os.makedirs('data',exist_ok=True)
 json.dump(out,open('data/stations.json','w'),separators=(',',':'),ensure_ascii=False)
 print('total',tot)

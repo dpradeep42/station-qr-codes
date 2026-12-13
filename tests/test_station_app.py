@@ -1,0 +1,142 @@
+"""Run with Python Playwright and Chromium installed (or set CHROMIUM_PATH)."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import threading
+import unittest
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = "/station-qr-codes/"
+STATES = {s["name"]: s for s in json.loads((ROOT / "data/stations.json").read_text())["states"]}
+
+
+class StaticHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.startswith(PREFIX):
+            self.send_error(404)
+            return
+        self.path = "/" + self.path[len(PREFIX):]
+        if self.path.startswith("/qr/"):
+            self.server.qr_requests.append(self.path)
+            if self.path in self.server.failures:
+                self.send_error(503)
+                return
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+class StationApp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), partial(StaticHandler, directory=str(ROOT)))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}{PREFIX}"
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self.server.failures = set()
+        self.server.qr_requests = []
+        self.context = self.browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True)
+        self.page = self.context.new_page()
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.goto(self.base)
+        expect(self.page.get_by_role("heading", name="Railway Station QR Codes")).to_be_visible()
+        self.page.wait_for_function("!!navigator.serviceWorker.controller")
+
+    def tearDown(self):
+        self.context.close()
+        self.assertEqual(self.errors, [])
+
+    def search(self, query, code):
+        self.page.get_by_role("searchbox").fill(query)
+        expect(self.page.locator(".sub")).to_contain_text(query)
+        expect(self.page.locator(".card .code").first).to_have_text(code)
+
+    def test_search_pin_and_reopen_offline(self):
+        for query, code in [("Vizag", "VSKP"), ("Visakhapatnam", "VSKP"),
+                            ("Vishakapatnam", "VSKP"), ("Vijayawada Junction", "BZA"),
+                            ("MAS", "MAS"), ("SC", "SC")]:
+            with self.subTest(query=query):
+                self.search(query, code)
+        expect(self.page.locator(".card .cd").first).to_have_text("Telangana")
+        self.page.locator(".card").first.click()
+        self.page.get_by_role("button", name="Pin station", exact=True).click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+        self.page.locator("#m-close").click()
+        self.page.locator("#brand").click()
+        pin = self.page.locator(".pin-card").filter(has_text="SECUNDERABAD")
+        expect(pin).to_contain_text("Saved offline")
+        self.context.set_offline(True)
+        self.page.reload()
+        expect(pin).to_contain_text("Saved offline")
+        pin.click()
+        self.page.wait_for_function("document.querySelector('#m-img').naturalWidth > 0")
+        self.page.get_by_role("button", name="Unpin station").click()
+        self.page.locator("#m-close").click()
+        expect(pin).to_have_count(0)
+        self.page.reload()
+        expect(self.page.locator(".scard").first).to_be_visible()
+        expect(pin).to_have_count(0)
+
+    def test_partial_state_download_and_retry(self):
+        state = STATES["Puducherry"]
+        urls = ["/" + t["qr"] for t in state["stations"]]
+        self.server.failures = set(urls)
+        self.page.locator('a[href="#/state/puducherry"]').click()
+        self.page.locator("#dl-state").click()
+        summary = self.page.locator("#dl-meta")
+        expect(summary).to_contain_text(f"Puducherry · 0 of {len(urls)} saved offline")
+        self.server.failures.remove(urls[0])
+        retry = self.page.get_by_role("button", name="Retry failed downloads")
+        retry.click()
+        expect(summary).to_contain_text(f"Puducherry · 1 of {len(urls)} saved offline")
+        first_requests = self.server.qr_requests.count(urls[0])
+        self.server.failures.clear()
+        retry.click()
+        expect(summary).to_have_text(f"Puducherry · {len(urls)} of {len(urls)} saved offline.")
+        expect(retry).to_be_hidden()
+        expect(self.page.locator(".grid .badge-off:visible")).to_have_count(len(urls))
+        self.assertEqual(self.server.qr_requests.count(urls[0]), first_requests)
+
+    def test_pin_can_retry_after_failure(self):
+        station = next(t for t in STATES["Tamil Nadu"]["stations"] if t["code"] == "MAS")
+        self.server.failures.add("/" + station["qr"])
+        self.search("MAS", "MAS")
+        self.page.locator(".card").first.click()
+        self.page.locator("#m-pin").click()
+        expect(self.page.locator("#m-offline")).to_contain_text("Could not save")
+        self.server.failures.clear()
+        self.page.locator("#m-save").click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+        expect(self.page.locator("#m-save")).to_be_hidden()
+        self.page.wait_for_function("document.querySelector('#m-img').naturalWidth > 0")
+
+    def test_phone_layout_and_offline_controls(self):
+        for width in [320, 390, 768, 1280]:
+            self.page.set_viewport_size({"width": width, "height": 844})
+            self.assertLessEqual(self.page.locator("body").evaluate("body => body.scrollWidth"), width)
+            if width <= 390:
+                cards = self.page.locator(".scard")
+                self.assertEqual(cards.nth(0).bounding_box()["y"], cards.nth(1).bounding_box()["y"])
+        expect(self.page.locator("#dl-all")).to_be_hidden()
+        self.page.locator("#off-panel summary").click()
+        expect(self.page.locator("#dl-all")).to_be_visible()
+
+
+if __name__ == "__main__":
+    unittest.main()
