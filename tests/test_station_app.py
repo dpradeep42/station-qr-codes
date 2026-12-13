@@ -50,7 +50,7 @@ class StationApp(unittest.TestCase):
     def setUp(self):
         self.server.failures = set()
         self.server.qr_requests = []
-        self.context = self.browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True)
+        self.context = self.browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         self.page = self.context.new_page()
         self.errors = []
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
@@ -159,20 +159,23 @@ class StationApp(unittest.TestCase):
         cards = self.page.locator("#saved-results .card")
         expect(cards).to_have_count(4)
         codes = cards.locator(".code").all_text_contents()
-        self.page.get_by_role("button", name="Select", exact=True).focus()
+        self.page.get_by_role("button", name="Start selection").focus()
         self.page.keyboard.press("Enter")
+        expect(cards.first).to_be_focused()
+        expect(cards.first).to_have_attribute("aria-pressed", "true")
         search = self.page.get_by_label("Search saved stations")
-        for code in codes[:2]:
-            search.fill(code)
-            card = cards.filter(has=self.page.get_by_text(code, exact=True))
-            card.click()
-            expect(card).to_have_attribute("aria-pressed", "true")
-        expect(self.page.locator("#saved-selected")).to_have_text("2 selected")
+        search.fill(codes[1])
+        expect(self.page.locator("#saved-selected")).to_have_text("1 selected (1 outside search)")
+        self.page.get_by_role("button", name="Select all results (1)", exact=True).tap()
+        expect(cards).to_have_count(1)
+        expect(cards.first).to_have_attribute("aria-pressed", "true")
+        expect(self.page.locator("#saved-selected")).to_have_text("2 selected (1 outside search)")
         self.page.get_by_role("button", name="Remove selected").click()
         expect(self.page.locator("#saved-confirm-text")).to_contain_text("Remove 2 offline downloads")
         self.page.locator("#saved-cancel").click()
-        expect(self.page.locator("#saved-selected")).to_have_text("2 selected")
+        expect(self.page.locator("#saved-selected")).to_have_text("2 selected (1 outside search)")
         search.fill("")
+        expect(self.page.locator("#saved-selected")).to_have_text("2 selected")
         expect(cards).to_have_count(4)
         self.context.set_offline(True)
         self.page.get_by_role("button", name="Remove selected").click()
@@ -206,8 +209,45 @@ class StationApp(unittest.TestCase):
         card.dispatch_event("click", {"detail": 1})
         expect(self.page.locator("#saved-selected")).to_have_text("1 selected")
         expect(self.page.get_by_role("dialog")).to_have_count(0)
-        card.click()
-        expect(self.page.locator("#saved-selected")).to_have_text("0 selected")
+        card.tap()
+        expect(self.page.locator("#saved-selected")).to_be_hidden()
+        expect(self.page.get_by_role("button", name="Done", exact=True)).to_be_hidden()
+        expect(self.page.get_by_role("button", name="Remove selected")).to_be_hidden()
+        expect(self.page.locator("#saved-select-all")).to_be_hidden()
+        expect(card).not_to_have_attribute("aria-pressed", "false")
+        card.tap()
+        expect(self.page.get_by_role("dialog")).to_be_visible()
+
+    def test_select_all_includes_unrendered_downloads(self):
+        urls = list(dict.fromkeys(t["qr"] for state in STATES.values()
+                                 for t in state["stations"] if t.get("qr")))[:65]
+        self.page.evaluate("""async urls => {
+            const cache = await caches.open('station-qr-images-v1');
+            await Promise.all(urls.map(url => cache.put(url, new Response('fixture'))));
+        }""", urls)
+        self.page.goto(self.base + "#/saved")
+        cards = self.page.locator("#saved-results .card")
+        expect(cards).to_have_count(60)
+        card = cards.nth(3)
+        card.scroll_into_view_if_needed()
+        box = card.bounding_box()
+        touch = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+        cdp = self.context.new_cdp_session(self.page)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [touch]})
+        expect(card).to_have_attribute("aria-pressed", "true")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        expect(self.page.locator("#saved-selected")).to_have_text("1 selected")
+        all_button = self.page.get_by_role("button", name="Select all (65)", exact=True)
+        expect(all_button).to_be_in_viewport()
+        all_button.tap()
+        expect(self.page.locator("#saved-selected")).to_have_text("65 selected")
+        expect(all_button).to_be_disabled()
+        self.page.get_by_role("button", name="Remove selected").tap()
+        expect(self.page.locator("#saved-confirm-text")).to_contain_text("Remove 65 offline downloads")
+        self.page.get_by_role("button", name="Cancel", exact=True).tap()
+        self.page.get_by_role("button", name="Done", exact=True).tap()
+        expect(self.page.locator("#saved-results [role=status]")).to_contain_text("65 of 65")
+        expect(self.page.locator("#saved-selected")).to_be_hidden()
 
     def test_partial_state_download_and_retry(self):
         state = STATES["Puducherry"]
