@@ -109,6 +109,16 @@ h1{font-size:1.6rem;margin:.2em 0}
 @media(max-width:350px){.brand{gap:6px}.btn.inst{padding:7px 9px}}
 @media(prefers-reduced-motion:reduce){.scard,.card,.progress>div{transition:none}.scard:hover,.card:hover{transform:none}}
 
+.saved-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+.saved-tools [hidden]{display:none}
+.saved-tools button{min-height:44px}
+.saved-tools button:disabled{opacity:.55;cursor:default}
+.saved-confirm{flex-basis:100%;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.saved-confirm p{margin:0 0 8px}
+.card[aria-pressed]{position:relative}
+.card[aria-pressed="true"]{outline:2px solid var(--brand2);outline-offset:-2px}
+.saved-check{position:absolute;z-index:1;top:6px;right:6px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid var(--brand2);background:#fff;color:var(--brand2);font-weight:700}
+.card[aria-pressed="true"] .saved-check{background:var(--brand2);color:#fff}
 .saved-entry{margin:0 0 14px}
 .saved-entry a{min-height:44px;display:inline-flex;align-items:center;gap:10px}
 .saved-entry span{background:#fff;color:var(--brand2);border-radius:999px;padding:2px 8px;font-weight:700}

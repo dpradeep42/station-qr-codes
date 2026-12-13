@@ -4,6 +4,7 @@ var app=document.getElementById('app'),q=document.getElementById('q');
 var DATA=null,ALL=[],PAGE=60,shown=PAGE,view=[],cur=-1;
 var QR_CACHE='station-qr-images-v1', REMOVED_CACHE='station-qr-removed-v1';
 var savedQuery='', savedNotice='', savedPaint=null, cacheChecked=false, cacheReadable=false, removingQR=false;
+var savedSelection=null, savedConfirm=false, bulkRemoving=false;
 var cached=new Set(),dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function el(id){return document.getElementById(id)}
@@ -74,7 +75,7 @@ async function saveQR(cache,url){
 
 // Keep the original selection for the summary. On retry, fetch only missing QRs.
 async function downloadUrls(urls,label){
-  if(dlBusy) return;
+  if(dlBusy || bulkRemoving || removingQR) return;
   var selection=Array.from(new Set(urls.filter(Boolean)));
   if(!selection.length) return;
   dlBusy=true; dlCancel=false;
@@ -180,7 +181,7 @@ function route(opts){
   if(!(opts&&opts.keepScroll)){shown=PAGE;window.scrollTo(0,0)}
   if(h==='#/saved'){
     q.value='';
-    if(!(opts&&opts.keepScroll)){savedQuery='';savedNotice=''}
+    if(!(opts&&opts.keepScroll)){savedQuery='';savedNotice='';savedSelection=null;savedConfirm=false}
     savedView();
     if(!(opts&&opts.keepScroll) && cacheChecked){
       refreshCached().then(function(){if(location.hash==='#/saved' && savedPaint && M.hidden)savedPaint()});
@@ -214,10 +215,11 @@ function home(){
   wireOfflineButtons();
 }
 
-function cards(list,showState){
+function cards(list,showState,selection){
   view=list.slice(0,shown);
   var h='<div class="grid">'+view.map(function(t,i){
-    return '<div class="card" data-i="'+i+'" tabindex="0" role="button" aria-label="'+esc(t.name)+' '+esc(t.code)+' QR">'+
+    return '<div class="card" data-i="'+i+'" tabindex="0" role="button" aria-label="'+esc(t.name)+' '+esc(t.code)+' QR"'+
+      (selection?' aria-pressed="'+selection.has(t)+'"><span class="saved-check" aria-hidden="true">'+(selection.has(t)?'✓':'')+'</span>':'>')+
       (t.qr?'<img loading="lazy" decoding="async" src="'+esc(t.qr)+'" alt="QR code for '+esc(t.name)+'" width="170" height="170">':'<div class="noqr">No QR</div>')+
       '<div class="nm">'+esc(t.name)+'</div><div><span class="code">'+esc(t.code)+'</span></div>'+
       (showState?'<div class="cd">'+esc(t._s.name)+'</div>':'')+'<span class="badge-off" data-offline="'+esc(t.code)+'"'+(isCached(t)?'>Saved offline':' hidden>')+'</span></div>'}).join('')+'</div>';
@@ -229,10 +231,11 @@ function bind(){
   if(more)more.onclick=function(){shown+=PAGE;paint()};
 }
 var paint=function(){};
-function wireGrid(){
+function wireGrid(onCard){
   var g=app.querySelector('.grid');if(!g)return;
-  g.onclick=function(e){var c=e.target.closest('.card');if(c)openModal(+c.dataset.i)};
-  g.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){var c=e.target.closest('.card');if(c){e.preventDefault();openModal(+c.dataset.i)}}};
+  var activate=onCard||function(card){openModal(+card.dataset.i)};
+  g.onclick=function(e){var c=e.target.closest('.card');if(c)activate(c)};
+  g.onkeydown=function(e){if(e.key==='Enter'||e.key===' '){var c=e.target.closest('.card');if(c){e.preventDefault();activate(c)}}};
 }
 
 function stateView(slug,zone){
@@ -264,7 +267,14 @@ function savedView(){
     '<p class="sub">Station QR codes saved in this app on this device.</p>'+
     '<div class="saved-filter"><label for="saved-search">Search saved stations</label>'+
     '<input id="saved-search" type="search" placeholder="Name or station code" autocomplete="off"></div>'+
-    '<div id="saved-results"></div>';
+    '<div class="saved-tools" id="saved-tools">'+
+    '<button class="btn ghost" id="saved-select" type="button" hidden>Select</button>'+
+    '<span id="saved-selected" role="status" hidden></span>'+
+    '<button class="btn remove-download" id="saved-remove-selected" type="button" hidden>Remove selected</button>'+
+    '<div class="saved-confirm" id="saved-confirm" hidden><p id="saved-confirm-text"></p>'+
+    '<button class="btn ghost" id="saved-cancel" type="button">Cancel</button> '+
+    '<button class="btn remove-download" id="saved-confirm-remove" type="button">Remove downloads</button>'+
+    '</div></div><div id="saved-results"></div>';
   var input=el('saved-search'),results=el('saved-results');
   input.value=savedQuery;
   savedPaint=paint=function(){
@@ -276,12 +286,81 @@ function savedView(){
       !saved.length?'No saved QR codes yet. Pin a station or save a state while you’re online.':
       !matches.length?'No saved stations match your search.':
       matches.length.toLocaleString()+' of '+saved.length.toLocaleString()+' saved '+(saved.length===1?'station':'stations');
-    results.innerHTML='<p class="muted" role="status">'+esc((savedNotice?savedNotice+' ':'')+status)+'</p>'+(matches.length?cards(matches,true):'');
+    results.innerHTML='<p class="muted" role="status">'+esc((savedNotice?savedNotice+' ':'')+status)+'</p>'+(matches.length?cards(matches,true,savedSelection):'');
     if(!matches.length)view=[];
-    bind();wireGrid();
+    bind();wireGrid(function(card){
+      if(bulkRemoving)return;
+      if(!savedSelection){openModal(+card.dataset.i);return}
+      var t=view[+card.dataset.i];
+      if(!isCached(t))return;
+      if(savedSelection.has(t))savedSelection.delete(t);else savedSelection.add(t);
+      savedConfirm=false;
+      card.setAttribute('aria-pressed',String(savedSelection.has(t)));
+      card.querySelector('.saved-check').textContent=savedSelection.has(t)?'✓':'';
+      syncSavedTools();
+    });
+    syncSavedTools(saved.length);
   };
   input.addEventListener('input',function(){savedQuery=input.value;savedNotice='';shown=PAGE;savedPaint()});
+  el('saved-select').onclick=function(){
+    savedSelection=savedSelection?null:new Set();
+    savedConfirm=false;savedNotice='';
+    savedPaint();
+  };
+  el('saved-remove-selected').onclick=function(){
+    if(!savedSelection||!savedSelection.size||bulkRemoving||dlBusy)return;
+    savedConfirm=true;syncSavedTools();el('saved-cancel').focus();
+  };
+  el('saved-cancel').onclick=function(){
+    savedConfirm=false;syncSavedTools();el('saved-remove-selected').focus();
+  };
+  el('saved-confirm-remove').onclick=removeSelectedDownloads;
   savedPaint();
+}
+
+function syncSavedTools(total){
+  var select=el('saved-select');
+  if(!select)return;
+  var n=savedSelection?savedSelection.size:0;
+  if(total!=null)select.hidden=!total&&!savedSelection;
+  select.textContent=savedSelection?'Done':'Select';
+  select.disabled=bulkRemoving||dlBusy;
+  el('saved-search').disabled=bulkRemoving;
+  el('saved-selected').hidden=!savedSelection;
+  el('saved-selected').textContent=n.toLocaleString()+' selected';
+  var remove=el('saved-remove-selected'), confirm=el('saved-confirm-remove');
+  remove.hidden=!savedSelection;
+  remove.disabled=!n||bulkRemoving||dlBusy||savedConfirm;
+  el('saved-confirm').hidden=!savedConfirm;
+  el('saved-confirm-text').textContent='Remove '+n.toLocaleString()+' offline '+(n===1?'download':'downloads')+' from this device? Station pins will stay.';
+  el('saved-cancel').disabled=bulkRemoving;
+  confirm.disabled=!n||bulkRemoving||dlBusy;
+  confirm.textContent=bulkRemoving?'Removing…':'Remove downloads';
+}
+
+async function removeSelectedDownloads(){
+  var selection=savedSelection;
+  if(!savedConfirm||!selection||!selection.size||bulkRemoving||dlBusy||removingQR)return;
+  var targets=Array.from(selection),removedCount=0,failed=0;
+  bulkRemoving=true;syncSavedTools();
+  try{
+    for(var t of targets){
+      try{await removeOfflineQR(t);selection.delete(t);removedCount++}
+      catch(e){failed++}
+    }
+  }finally{
+    bulkRemoving=false;
+    if(location.hash==='#/saved' && savedPaint && savedSelection===selection){
+      savedConfirm=false;
+      if(!selection.size)savedSelection=null;
+      savedNotice=removedCount.toLocaleString()+' '+(removedCount===1?'download':'downloads')+' removed.'+
+        (failed?' '+failed.toLocaleString()+' could not be removed. Try again.':'');
+      savedPaint();
+      var focus=selection.size?el('saved-remove-selected'):el('saved-search');
+      focus.focus({preventScroll:true});
+    }else if(location.hash==='#/saved' && savedPaint && M.hidden)savedPaint();
+    else if(DATA && (!location.hash||location.hash==='#/') && M.hidden)home();
+  }
 }
 
 function searchView(t){
@@ -383,20 +462,24 @@ el('m-pin').onclick=function(){
 el('m-save').onclick=function(){
   if(activeStation){pinError='';savePinned(activeStation)}
 };
+async function removeOfflineQR(t){
+  var removed=await caches.open(REMOVED_CACHE);
+  await removed.put(t.qr,new Response('removed'));
+  try{
+    await (await caches.open(QR_CACHE)).delete(t.qr);
+  }catch(e){
+    await removed.delete(t.qr);
+    throw e;
+  }
+  cached.delete(t.qr);
+}
+
 el('m-remove').onclick=async function(){
   var t=activeStation;
   if(!t||!isCached(t)||location.hash!=='#/saved'||removingQR||dlBusy)return;
   removingQR=true;pinError='';updateModalActions();
   try{
-    var removed=await caches.open(REMOVED_CACHE);
-    await removed.put(t.qr,new Response('removed'));
-    try{
-      await (await caches.open(QR_CACHE)).delete(t.qr);
-    }catch(e){
-      await removed.delete(t.qr);
-      throw e;
-    }
-    cached.delete(t.qr);
+    await removeOfflineQR(t);
     if(location.hash==='#/saved' && savedPaint){
       if(activeStation===t)closeModal();
       savedNotice='Download removed for '+t.name+'.';

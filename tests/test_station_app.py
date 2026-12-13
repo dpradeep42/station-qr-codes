@@ -149,6 +149,38 @@ class StationApp(unittest.TestCase):
         self.page.get_by_role("button", name="Save QR offline").click()
         expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
 
+    def test_multi_select_removes_only_confirmed_qrs_across_searches(self):
+        self.page.locator('a[href="#/state/puducherry"]').click()
+        self.page.locator("#dl-state").click()
+        expect(self.page.locator("#dl-meta")).to_contain_text("4 of 4 saved offline")
+        self.page.locator("#dl-cancel").click()
+        self.page.locator("#brand").click()
+        self.page.get_by_role("link", name="Saved offline", exact=False).click()
+        cards = self.page.locator("#saved-results .card")
+        expect(cards).to_have_count(4)
+        codes = cards.locator(".code").all_text_contents()
+        self.page.get_by_role("button", name="Select", exact=True).click()
+        search = self.page.get_by_label("Search saved stations")
+        for code in codes[:2]:
+            search.fill(code)
+            card = cards.filter(has=self.page.get_by_text(code, exact=True))
+            card.click()
+            expect(card).to_have_attribute("aria-pressed", "true")
+        expect(self.page.locator("#saved-selected")).to_have_text("2 selected")
+        self.page.get_by_role("button", name="Remove selected").click()
+        expect(self.page.locator("#saved-confirm-text")).to_contain_text("Remove 2 offline downloads")
+        self.page.locator("#saved-cancel").click()
+        expect(self.page.locator("#saved-selected")).to_have_text("2 selected")
+        search.fill("")
+        expect(cards).to_have_count(4)
+        self.context.set_offline(True)
+        self.page.get_by_role("button", name="Remove selected").click()
+        self.page.get_by_role("button", name="Remove downloads", exact=True).click()
+        expect(self.page.locator("#saved-results [role=status]")).to_contain_text("2 downloads removed")
+        expect(cards.locator(".code")).to_have_text(codes[2:])
+        self.page.reload()
+        expect(cards.locator(".code")).to_have_text(codes[2:])
+
     def test_partial_state_download_and_retry(self):
         state = STATES["Puducherry"]
         urls = ["/" + t["qr"] for t in state["stations"]]
