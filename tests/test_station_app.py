@@ -93,6 +93,38 @@ class StationApp(unittest.TestCase):
         expect(self.page.locator(".scard").first).to_be_visible()
         expect(pin).to_have_count(0)
 
+    def test_saved_page_filters_cache_entries_and_reloads_offline(self):
+        self.page.get_by_role("link", name="Saved offline 0").click()
+        expect(self.page.get_by_role("heading", name="Saved offline")).to_be_visible()
+        expect(self.page.locator("#saved-results [role=status]")).to_contain_text("No saved QR codes yet")
+        self.page.locator("#brand").click()
+        self.page.locator('a[href="#/state/puducherry"]').click()
+        self.page.locator("#dl-state").click()
+        expect(self.page.locator("#dl-meta")).to_contain_text("Puducherry · 4 of 4 saved offline.")
+        self.page.locator("#dl-cancel").click()
+        self.search("Vizag", "VSKP")
+        self.page.locator(".card").first.click()
+        self.page.get_by_role("button", name="Pin station", exact=True).click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+        self.page.locator("#m-close").click()
+        self.page.locator("#brand").click()
+        self.page.get_by_role("link", name="Saved offline", exact=False).click()
+        expect(self.page.locator(".card")).to_have_count(5)
+        saved = self.page.get_by_label("Search saved stations")
+        saved.fill("Vizag")
+        expect(saved).to_be_focused()
+        expect(self.page.locator(".card .code")).to_have_text("VSKP")
+        saved.fill("does-not-exist")
+        expect(self.page.locator("#saved-results [role=status]")).to_contain_text("No saved stations match")
+        saved.fill("")
+        expect(self.page.locator(".card")).to_have_count(5)
+        self.context.set_offline(True)
+        self.page.reload()
+        expect(self.page.locator(".card")).to_have_count(5)
+        saved.fill("VSKP")
+        self.page.get_by_role("button", name="VISAKHAPATNAM VSKP QR").click()
+        self.page.wait_for_function("document.querySelector('#m-img').naturalWidth > 0")
+
     def test_partial_state_download_and_retry(self):
         state = STATES["Puducherry"]
         urls = ["/" + t["qr"] for t in state["stations"]]
