@@ -1,8 +1,9 @@
 /* Station QR Codes service worker.
    Bump SHELL_CACHE when index/css/js/manifest/icons/data change.
    Bump QR_CACHE only when QR image files themselves change in a breaking way. */
-var SHELL_CACHE = 'station-qr-shell-v4';
+var SHELL_CACHE = 'station-qr-shell-v5';
 var QR_CACHE = 'station-qr-images-v1';
+var REMOVED_CACHE = 'station-qr-removed-v1';
 var PRECACHE = [
   './',
   './index.html',
@@ -34,6 +35,7 @@ self.addEventListener('activate', function(event){
     var keep = {};
     keep[SHELL_CACHE] = 1;
     keep[QR_CACHE] = 1;
+    keep[REMOVED_CACHE] = 1;
     var keys = await caches.keys();
     await Promise.all(keys.map(function(k){
       if(k.indexOf('station-qr-') === 0 && !keep[k]) return caches.delete(k);
@@ -61,6 +63,8 @@ async function qrResponse(request, clientId){
   var res = await fetch(request);
   if(res.ok){
     try{
+      // A preview must not re-download a QR the user explicitly removed.
+      if(await caches.match(request,{cacheName:REMOVED_CACHE})) return res;
       await cache.put(request, res.clone());
       var client = clientId && await self.clients.get(clientId);
       if(client) client.postMessage({type:'QR_SAVED', url:request.url});

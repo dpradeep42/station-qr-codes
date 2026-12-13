@@ -125,6 +125,30 @@ class StationApp(unittest.TestCase):
         self.page.get_by_role("button", name="VISAKHAPATNAM VSKP QR").click()
         self.page.wait_for_function("document.querySelector('#m-img').naturalWidth > 0")
 
+    def test_remove_download_preserves_pin_and_requires_explicit_resave(self):
+        self.search("Vizag", "VSKP")
+        self.page.locator(".card").first.click()
+        self.page.locator("#m-pin").click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+        self.page.locator("#m-close").click()
+        self.page.locator("#brand").click()
+        self.page.get_by_role("link", name="Saved offline", exact=False).click()
+        self.page.get_by_role("button", name="VISAKHAPATNAM VSKP QR").click()
+        self.context.set_offline(True)
+        self.page.get_by_role("button", name="Remove download").click()
+        expect(self.page.locator("#saved-results [role=status]")).to_contain_text("Download removed for VISAKHAPATNAM")
+        expect(self.page.locator(".card")).to_have_count(0)
+        self.page.reload()
+        expect(self.page.locator(".card")).to_have_count(0)
+        self.context.set_offline(False)
+        self.page.locator("#brand").click()
+        self.page.locator(".pin-card").filter(has_text="VISAKHAPATNAM").click()
+        self.page.wait_for_function("document.querySelector('#m-img').naturalWidth > 0")
+        expect(self.page.locator("#m-pin")).to_have_text("Unpin station")
+        expect(self.page.locator("#m-offline")).to_have_text("QR not saved offline")
+        self.page.get_by_role("button", name="Save QR offline").click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+
     def test_partial_state_download_and_retry(self):
         state = STATES["Puducherry"]
         urls = ["/" + t["qr"] for t in state["stations"]]

@@ -34,6 +34,8 @@ h1{font-size:1.6rem;margin:.2em 0}
 .more{display:block;margin:22px auto;padding:10px 24px}
 .btn{display:inline-block;background:var(--brand2);color:#fff;border:0;border-radius:10px;padding:9px 16px;font-size:.95rem;cursor:pointer;text-decoration:none}
 .btn.ghost{background:#eef0f6;color:var(--ink)}
+.btn.remove-download{background:#fff0ef;color:#922b23}
+.btn.remove-download[hidden]{display:none}
 .modal{position:fixed;inset:0;background:rgba(10,12,25,.7);z-index:50;display:grid;place-items:center;padding:14px}
 .modal[hidden]{display:none}
 .modal-card{background:#fff;border-radius:18px;padding:20px;max-width:440px;width:100%;text-align:center;position:relative;max-height:96vh;overflow:auto}

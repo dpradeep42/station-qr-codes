@@ -2,8 +2,8 @@
 'use strict';
 var app=document.getElementById('app'),q=document.getElementById('q');
 var DATA=null,ALL=[],PAGE=60,shown=PAGE,view=[],cur=-1;
-var QR_CACHE='station-qr-images-v1';
-var savedQuery='', savedPaint=null, cacheChecked=false, cacheReadable=false;
+var QR_CACHE='station-qr-images-v1', REMOVED_CACHE='station-qr-removed-v1';
+var savedQuery='', savedNotice='', savedPaint=null, cacheChecked=false, cacheReadable=false, removingQR=false;
 var cached=new Set(),dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function el(id){return document.getElementById(id)}
@@ -68,6 +68,7 @@ async function saveQR(cache,url){
     if(!response.ok) throw new Error('QR unavailable');
     await cache.put(url,response);
   }
+  await (await caches.open(REMOVED_CACHE)).delete(url);
   cached.add(url);
 }
 
@@ -85,6 +86,7 @@ async function downloadUrls(urls,label){
   setProgress(0,selection.length);
   el('dl-meta').textContent='Preparing '+label+'…';
   wireOfflineButtons();
+  updateModalActions();
   try{
     await requestPersist();
     var cache=await caches.open(QR_CACHE);
@@ -178,7 +180,7 @@ function route(opts){
   if(!(opts&&opts.keepScroll)){shown=PAGE;window.scrollTo(0,0)}
   if(h==='#/saved'){
     q.value='';
-    if(!(opts&&opts.keepScroll))savedQuery='';
+    if(!(opts&&opts.keepScroll)){savedQuery='';savedNotice=''}
     savedView();
     if(!(opts&&opts.keepScroll) && cacheChecked){
       refreshCached().then(function(){if(location.hash==='#/saved' && savedPaint && M.hidden)savedPaint()});
@@ -274,11 +276,11 @@ function savedView(){
       !saved.length?'No saved QR codes yet. Pin a station or save a state while you’re online.':
       !matches.length?'No saved stations match your search.':
       matches.length.toLocaleString()+' of '+saved.length.toLocaleString()+' saved '+(saved.length===1?'station':'stations');
-    results.innerHTML='<p class="muted" role="status">'+esc(status)+'</p>'+(matches.length?cards(matches,true):'');
+    results.innerHTML='<p class="muted" role="status">'+esc((savedNotice?savedNotice+' ':'')+status)+'</p>'+(matches.length?cards(matches,true):'');
     if(!matches.length)view=[];
     bind();wireGrid();
   };
-  input.addEventListener('input',function(){savedQuery=input.value;shown=PAGE;savedPaint()});
+  input.addEventListener('input',function(){savedQuery=input.value;savedNotice='';shown=PAGE;savedPaint()});
   savedPaint();
 }
 
@@ -337,6 +339,10 @@ function updateModalActions(){
   el('m-pin').setAttribute('aria-pressed',String(pinned));
   el('m-offline').textContent=pinError || (saved?'Saved offline':savingPins.has(t.code)?'Saving QR…':pinned && t.qr?'QR not saved offline':'');
   el('m-save').hidden=!pinned || !t.qr || saved || savingPins.has(t.code);
+  var remove=el('m-remove');
+  remove.hidden=location.hash!=='#/saved' || !saved;
+  remove.disabled=removingQR || dlBusy;
+  remove.textContent=removingQR?'Removing…':'Remove download';
 }
 
 async function savePinned(t){
@@ -377,6 +383,33 @@ el('m-pin').onclick=function(){
 el('m-save').onclick=function(){
   if(activeStation){pinError='';savePinned(activeStation)}
 };
+el('m-remove').onclick=async function(){
+  var t=activeStation;
+  if(!t||!isCached(t)||location.hash!=='#/saved'||removingQR||dlBusy)return;
+  removingQR=true;pinError='';updateModalActions();
+  try{
+    var removed=await caches.open(REMOVED_CACHE);
+    await removed.put(t.qr,new Response('removed'));
+    try{
+      await (await caches.open(QR_CACHE)).delete(t.qr);
+    }catch(e){
+      await removed.delete(t.qr);
+      throw e;
+    }
+    cached.delete(t.qr);
+    if(location.hash==='#/saved' && savedPaint){
+      if(activeStation===t)closeModal();
+      savedNotice='Download removed for '+t.name+'.';
+      if(M.hidden){savedPaint();el('saved-search').focus({preventScroll:true})}
+    }
+    updateBadges();
+  }catch(e){
+    if(activeStation===t) pinError='Could not remove this download. Try again.';
+  }finally{
+    removingQR=false;updateModalActions();
+  }
+};
+
 window.addEventListener('storage',function(event){
   if(event.key!==PIN_KEY && event.key!==null) return;
   pins=readPins();
