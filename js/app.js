@@ -5,6 +5,7 @@ var DATA=null,ALL=[],PAGE=60,shown=PAGE,view=[],cur=-1;
 var QR_CACHE='station-qr-images-v1', REMOVED_CACHE='station-qr-removed-v1';
 var savedQuery='', savedNotice='', savedPaint=null, cacheChecked=false, cacheReadable=false, removingQR=false;
 var savedSelection=null, savedConfirm=false, bulkRemoving=false;
+var savedPress=null, ignoreSavedClick=false;
 var cached=new Set(),dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function el(id){return document.getElementById(id)}
@@ -168,7 +169,7 @@ fetch('data/stations.json').then(function(r){if(!r.ok)throw new Error(r.status);
   refreshCached().then(function(){route({keepScroll:true});updateModalActions()});
 }).catch(function(e){app.innerHTML='<p class="center">Could not load <code>data/stations.json</code> ('+esc(e.message)+'). If you opened this file directly, serve it over HTTP (e.g. <code>python3 -m http.server</code>) or host on GitHub Pages.</p>'});
 
-window.addEventListener('hashchange',function(){if(!M.hidden) closeModal();route()});
+window.addEventListener('hashchange',function(){stopSavedPress();ignoreSavedClick=false;if(!M.hidden) closeModal();route()});
 q.addEventListener('input',function(){
   var v=q.value.trim();
   if(v)location.hash='#/search/'+encodeURIComponent(v); else if(/^#\/search\//.test(location.hash))location.hash='#/';
@@ -268,6 +269,7 @@ function savedView(){
     '<div class="saved-filter"><label for="saved-search">Search saved stations</label>'+
     '<input id="saved-search" type="search" placeholder="Name or station code" autocomplete="off"></div>'+
     '<div class="saved-tools" id="saved-tools">'+
+    '<p class="muted saved-hint" id="saved-hint" hidden></p>'+
     '<button class="btn ghost" id="saved-select" type="button" hidden>Select</button>'+
     '<span id="saved-selected" role="status" hidden></span>'+
     '<button class="btn remove-download" id="saved-remove-selected" type="button" hidden>Remove selected</button>'+
@@ -276,6 +278,7 @@ function savedView(){
     '<button class="btn remove-download" id="saved-confirm-remove" type="button">Remove downloads</button>'+
     '</div></div><div id="saved-results"></div>';
   var input=el('saved-search'),results=el('saved-results');
+  wireSavedLongPress(results);
   input.value=savedQuery;
   savedPaint=paint=function(){
     var words=normalize(savedQuery).split(/\s+/).filter(Boolean);
@@ -318,11 +321,64 @@ function savedView(){
   savedPaint();
 }
 
+function stopSavedPress(){
+  if(!savedPress)return;
+  clearTimeout(savedPress.timer);
+  savedPress=null;
+}
+
+function wireSavedLongPress(results){
+  results.addEventListener('pointerdown',function(e){
+    ignoreSavedClick=false;
+    if(!e.isPrimary||e.button!==0||savedSelection||bulkRemoving||dlBusy)return;
+    var card=e.target.closest('.card');
+    if(!card)return;
+    var t=view[+card.dataset.i];
+    if(!isCached(t))return;
+    stopSavedPress();
+    var press={id:e.pointerId,x:e.clientX,y:e.clientY,fired:false};
+    savedPress=press;
+    press.timer=setTimeout(function(){
+      if(savedPress!==press||savedSelection||bulkRemoving||dlBusy||
+        location.hash!=='#/saved'||!results.contains(card)||!isCached(t))return;
+      press.fired=true;
+      ignoreSavedClick=true;
+      savedSelection=new Set([t]);
+      savedConfirm=false;
+      savedNotice='';
+      savedPaint();
+    },500);
+  });
+  results.addEventListener('click',function(e){
+    if(!ignoreSavedClick||e.detail===0)return;
+    ignoreSavedClick=false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },true);
+  results.addEventListener('contextmenu',function(e){
+    if(e.target.closest('.card') && (e.pointerType==='touch'||e.pointerType==='pen'||
+      ignoreSavedClick||window.matchMedia('(pointer: coarse)').matches))e.preventDefault();
+  });
+}
+window.addEventListener('pointermove',function(e){
+  var p=savedPress;
+  if(p && !p.fired && e.pointerId===p.id && Math.hypot(e.clientX-p.x,e.clientY-p.y)>12)stopSavedPress();
+});
+['pointerup','pointercancel'].forEach(function(type){
+  window.addEventListener(type,function(e){if(savedPress&&e.pointerId===savedPress.id)stopSavedPress()});
+});
+window.addEventListener('scroll',function(){if(savedPress&&!savedPress.fired)stopSavedPress()},{passive:true});
+window.addEventListener('blur',stopSavedPress);
+
 function syncSavedTools(total){
   var select=el('saved-select');
   if(!select)return;
   var n=savedSelection?savedSelection.size:0;
-  if(total!=null)select.hidden=!total&&!savedSelection;
+  var hint=el('saved-hint');
+  if(total!=null)select.hidden=hint.hidden=!total&&!savedSelection;
+  select.classList.toggle('keyboard-select',!savedSelection);
+  hint.hidden=select.hidden||!!savedSelection;
+  hint.textContent='Press and hold a QR to select it.';
   select.textContent=savedSelection?'Done':'Select';
   select.disabled=bulkRemoving||dlBusy;
   el('saved-search').disabled=bulkRemoving;
