@@ -3,6 +3,7 @@
 var app=document.getElementById('app'),q=document.getElementById('q');
 var DATA=null,ALL=[],PAGE=60,shown=PAGE,view=[],cur=-1;
 var QR_CACHE='station-qr-images-v1';
+var savedQuery='', savedPaint=null, cacheChecked=false, cacheReadable=false;
 var cached=new Set(),dlCancel=false,dlBusy=false,deferredPrompt=null,waitingReg=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function el(id){return document.getElementById(id)}
@@ -34,7 +35,7 @@ function isCached(t){return !!(t&&t.qr&&cached.has(t.qr))}
 function stateCachedCount(s){return s.stations.filter(isCached).length}
 
 function refreshCached(){
-  if(!('caches' in window)) return Promise.resolve(false);
+  if(!('caches' in window)){cacheChecked=true;return Promise.resolve(false)}
   return caches.open(QR_CACHE).then(function(cache){
     return cache.keys();
   }).then(function(keys){
@@ -43,8 +44,9 @@ function refreshCached(){
       var k=qrKey(req.url);
       if(k) cached.add(k);
     });
+    cacheChecked=cacheReadable=true;
     return true;
-  }).catch(function(){return false});
+  }).catch(function(){cacheChecked=true;cacheReadable=false;return false});
 }
 
 function requestPersist(){
@@ -172,7 +174,17 @@ q.addEventListener('input',function(){
 function route(opts){
   if(!DATA)return;
   var h=location.hash||'#/',m;
+  savedPaint=null;
   if(!(opts&&opts.keepScroll)){shown=PAGE;window.scrollTo(0,0)}
+  if(h==='#/saved'){
+    q.value='';
+    if(!(opts&&opts.keepScroll))savedQuery='';
+    savedView();
+    if(!(opts&&opts.keepScroll) && cacheChecked){
+      refreshCached().then(function(){if(location.hash==='#/saved' && savedPaint && M.hidden)savedPaint()});
+    }
+    return;
+  }
   if((m=h.match(/^#\/state\/([^\/]+)(?:\/(.*))?$/)))return stateView(m[1],m[2]?decodeURIComponent(m[2]):null);
   if((m=h.match(/^#\/search\/(.*)$/))){var t=decodeURIComponent(m[1]);if(q.value!==t)q.value=t;return searchView(t)}
   q.value='';home();
@@ -181,6 +193,7 @@ function route(opts){
 function home(){
   document.title='Station QR Collection – State-wise Railway Station QR Codes';
   var h='<h1>Railway Station QR Codes</h1><p class="sub">'+ALL.length.toLocaleString()+' stations across '+DATA.states.length+' states and union territories.</p>';
+  h+='<p class="saved-entry"><a class="btn" href="#/saved">Saved offline <span id="saved-count">'+ALL.filter(isCached).length.toLocaleString()+'</span></a></p>';
   h+=renderPins()+offlinePanelHTML();
   h+='<h2 class="section-title">Browse by state</h2><div class="grid-states">'+DATA.states.map(function(s){
     var n=stateCachedCount(s),all=s.stations.filter(function(t){return t.qr}).length,badge='';
@@ -243,6 +256,32 @@ function stateView(slug,zone){
   paint();
 }
 
+function savedView(){
+  document.title='Saved offline – Station QR Codes';
+  app.innerHTML='<p class="crumbs"><a href="#/">&larr; All states</a></p><h1>Saved offline</h1>'+
+    '<p class="sub">Station QR codes saved in this app on this device.</p>'+
+    '<div class="saved-filter"><label for="saved-search">Search saved stations</label>'+
+    '<input id="saved-search" type="search" placeholder="Name or station code" autocomplete="off"></div>'+
+    '<div id="saved-results"></div>';
+  var input=el('saved-search'),results=el('saved-results');
+  input.value=savedQuery;
+  savedPaint=paint=function(){
+    var words=normalize(savedQuery).split(/\s+/).filter(Boolean);
+    var saved=ALL.filter(isCached);
+    var matches=saved.filter(function(t){return words.every(function(w){return t._k.indexOf(w)>-1})});
+    matches.sort(function(a,b){return a.name.localeCompare(b.name)||a.code.localeCompare(b.code)});
+    var status=!cacheChecked?'Checking saved QR codes…':!cacheReadable?'Could not check offline storage in this browser.':
+      !saved.length?'No saved QR codes yet. Pin a station or save a state while you’re online.':
+      !matches.length?'No saved stations match your search.':
+      matches.length.toLocaleString()+' of '+saved.length.toLocaleString()+' saved '+(saved.length===1?'station':'stations');
+    results.innerHTML='<p class="muted" role="status">'+esc(status)+'</p>'+(matches.length?cards(matches,true):'');
+    if(!matches.length)view=[];
+    bind();wireGrid();
+  };
+  input.addEventListener('input',function(){savedQuery=input.value;shown=PAGE;savedPaint()});
+  savedPaint();
+}
+
 function searchView(t){
   var k=normalize(t),words=k.split(/\s+/).filter(Boolean);
   var res=ALL.filter(function(x){return words.length && words.every(function(w){return x._k.indexOf(w)>-1})});
@@ -285,6 +324,9 @@ function updateBadges(){
     badge.textContent=saved?'Saved offline':'';
     badge.hidden=!saved;
   });
+  var count=el('saved-count');
+  if(count) count.textContent=ALL.filter(isCached).length.toLocaleString();
+  if(savedPaint && M.hidden)savedPaint();
   updateModalActions();
 }
 

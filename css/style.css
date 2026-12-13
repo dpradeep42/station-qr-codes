@@ -106,3 +106,10 @@ h1{font-size:1.6rem;margin:.2em 0}
 }
 @media(max-width:350px){.brand{gap:6px}.btn.inst{padding:7px 9px}}
 @media(prefers-reduced-motion:reduce){.scard,.card,.progress>div{transition:none}.scard:hover,.card:hover{transform:none}}
+
+.saved-entry{margin:0 0 14px}
+.saved-entry a{min-height:44px;display:inline-flex;align-items:center;gap:10px}
+.saved-entry span{background:#fff;color:var(--brand2);border-radius:999px;padding:2px 8px;font-weight:700}
+.saved-filter{display:grid;gap:6px;max-width:430px;margin:0 0 16px}
+.saved-filter label{font-weight:650}
+.saved-filter input{width:100%;min-height:44px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:inherit;font-size:1rem}
