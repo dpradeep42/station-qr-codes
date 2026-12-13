@@ -159,7 +159,8 @@ class StationApp(unittest.TestCase):
         cards = self.page.locator("#saved-results .card")
         expect(cards).to_have_count(4)
         codes = cards.locator(".code").all_text_contents()
-        self.page.get_by_role("button", name="Select", exact=True).click()
+        self.page.get_by_role("button", name="Select", exact=True).focus()
+        self.page.keyboard.press("Enter")
         search = self.page.get_by_label("Search saved stations")
         for code in codes[:2]:
             search.fill(code)
@@ -180,6 +181,33 @@ class StationApp(unittest.TestCase):
         expect(cards.locator(".code")).to_have_text(codes[2:])
         self.page.reload()
         expect(cards.locator(".code")).to_have_text(codes[2:])
+
+    def test_saved_long_press_selects_first_qr_and_short_tap_open_stays(self):
+        self.search("Vizag", "VSKP")
+        self.page.locator(".card").first.click()
+        self.page.locator("#m-pin").click()
+        expect(self.page.locator("#m-offline")).to_have_text("Saved offline")
+        self.page.locator("#m-close").click()
+        self.page.locator("#brand").click()
+        self.page.get_by_role("link", name="Saved offline", exact=False).click()
+        card = self.page.get_by_role("button", name="VISAKHAPATNAM VSKP QR")
+        card.click()
+        expect(self.page.get_by_role("dialog")).to_be_visible()
+        self.page.locator("#m-close").click()
+        press = {"pointerId": 47, "pointerType": "touch", "isPrimary": True,
+                 "button": 0, "clientX": 100, "clientY": 100}
+        card.dispatch_event("pointerdown", press)
+        self.page.locator("body").dispatch_event("pointermove", {**press, "clientY": 140})
+        self.page.locator("body").dispatch_event("pointerup", press)
+        expect(self.page.get_by_role("button", name="Done")).to_have_count(0)
+        card.dispatch_event("pointerdown", press)
+        expect(card).to_have_attribute("aria-pressed", "true")
+        self.page.locator("body").dispatch_event("pointerup", press)
+        card.dispatch_event("click", {"detail": 1})
+        expect(self.page.locator("#saved-selected")).to_have_text("1 selected")
+        expect(self.page.get_by_role("dialog")).to_have_count(0)
+        card.click()
+        expect(self.page.locator("#saved-selected")).to_have_text("0 selected")
 
     def test_partial_state_download_and_retry(self):
         state = STATES["Puducherry"]
